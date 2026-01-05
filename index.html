@@ -1,0 +1,1285 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Project Proposal Assistant</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="importmap">
+    {
+        "imports": {
+            "react": "https://esm.sh/react@18",
+            "react-dom/client": "https://esm.sh/react-dom@18/client",
+            "firebase/app": "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js",
+            "firebase/firestore": "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js",
+            "firebase/auth": "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js"
+        }
+    }
+    </script>
+    <style>
+        .gradient-bg { background: linear-gradient(135deg, #0f172a 0%, #1e293b 50%, #0f172a 100%); }
+        .glass { background: rgba(255,255,255,0.05); backdrop-filter: blur(10px); }
+        .typing-indicator span { animation: typing 1.4s infinite; }
+        .typing-indicator span:nth-child(2) { animation-delay: 0.2s; }
+        .typing-indicator span:nth-child(3) { animation-delay: 0.4s; }
+        @keyframes typing { 0%,60%,100% { opacity: 0.3; } 30% { opacity: 1; } }
+        .fade-in { animation: fadeIn 0.3s ease-in; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    </style>
+</head>
+<body class="gradient-bg min-h-screen">
+    <div id="root"></div>
+    
+    <script type="module">
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { createRoot } from 'react-dom/client';
+import { initializeApp } from 'firebase/app';
+import { getFirestore, collection, doc, setDoc, getDoc, getDocs, deleteDoc, updateDoc, serverTimestamp, query, orderBy } from 'firebase/firestore';
+import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+
+// ==================== CONFIGURATION ====================
+// ⚠️ แก้ไขค่าเหล่านี้ก่อนใช้งาน!
+
+const CONFIG = {
+    // 🔥 Firebase Configuration
+    firebase: {
+        apiKey: "AIzaSyCcGU2McVKtgr7KSjGbPepEvow3l_PS9fs",
+        authDomain: "project-proposal-assistant.firebaseapp.com",
+        projectId: "project-proposal-assistant",
+        storageBucket: "project-proposal-assistant.firebasestorage.app",
+        messagingSenderId: "194199552306",
+        appId: "1:194199552306:web:ebffbc9c082f6e65a9172b"
+    },
+    
+    // 🤖 Gemini API Key
+    geminiApiKey: "AIzaSyCifWrnOBbkfa6kYAEFQ7XIQUW6jNbicCA",
+    
+    // ตรวจสอบว่า config ถูกตั้งค่าแล้วหรือยัง
+    isConfigured() {
+        return this.firebase.apiKey !== "YOUR_FIREBASE_API_KEY" && 
+               this.geminiApiKey !== "YOUR_GEMINI_API_KEY";
+    }
+};
+
+// ==================== FIREBASE SETUP ====================
+let db = null;
+let auth = null;
+
+if (CONFIG.isConfigured()) {
+    try {
+        const app = initializeApp(CONFIG.firebase);
+        db = getFirestore(app);
+        auth = getAuth(app);
+    } catch (error) {
+        console.error("Firebase init error:", error);
+    }
+}
+
+// ==================== GEMINI API ====================
+const GeminiAPI = {
+    async chat(messages, context = '') {
+        if (!CONFIG.geminiApiKey || CONFIG.geminiApiKey === "YOUR_GEMINI_API_KEY") {
+            return this.fallbackResponse(context);
+        }
+        
+        try {
+            const systemPrompt = `คุณเป็น AI ผู้ช่วยเขียนโครงการ สำหรับคณะวิศวกรรมศาสตร์ มหาวิทยาลัยเชียงใหม่
+หน้าที่ของคุณคือ:
+1. ตั้งคำถามเพื่อช่วยให้ผู้ใช้คิดและให้ข้อมูลที่ดีขึ้น
+2. ช่วยเรียบเรียงและจัดระเบียบข้อมูล
+3. ตรวจสอบความครบถ้วนและสอดคล้องของโครงการ
+4. ให้คำแนะนำเชิงสร้างสรรค์
+
+บริบทปัจจุบัน: ${context}
+
+ตอบสั้นกระชับ เป็นภาษาไทย ใช้ภาษาที่เป็นมิตร`;
+
+            const response = await fetch(
+                `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${CONFIG.geminiApiKey}`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        contents: [
+                            { role: 'user', parts: [{ text: systemPrompt }] },
+                            ...messages.map(m => ({
+                                role: m.role === 'assistant' ? 'model' : 'user',
+                                parts: [{ text: m.content }]
+                            }))
+                        ],
+                        generationConfig: {
+                            temperature: 0.7,
+                            maxOutputTokens: 1024
+                        }
+                    })
+                }
+            );
+            
+            const data = await response.json();
+            
+            if (data.candidates && data.candidates[0]?.content?.parts[0]?.text) {
+                return data.candidates[0].content.parts[0].text;
+            }
+            
+            return this.fallbackResponse(context);
+        } catch (error) {
+            console.error("Gemini API error:", error);
+            return this.fallbackResponse(context);
+        }
+    },
+    
+    fallbackResponse(context) {
+        const responses = {
+            'intro': 'ยินดีต้อนรับครับ! ผมพร้อมช่วยคุณเขียนโครงการแล้ว เริ่มจากใส่ชื่อโครงการได้เลยครับ',
+            'rationale': 'ลองเล่าให้ฟังหน่อยว่า:\n• สถานการณ์ปัจจุบันเป็นอย่างไร?\n• มีปัญหาหรือความต้องการอะไรบ้าง?\n• ทำไมจึงต้องทำโครงการนี้ตอนนี้?',
+            'objectives': 'วัตถุประสงค์ที่ดีควรเป็น SMART:\n• Specific - เฉพาะเจาะจง\n• Measurable - วัดผลได้\n• Achievable - ทำได้จริง\n• Relevant - สอดคล้องกับเป้าหมาย\n• Time-bound - มีกรอบเวลา',
+            'target': 'กลุ่มเป้าหมายของโครงการคือใครบ้างครับ? และมีจำนวนประมาณเท่าไหร่?',
+            'activities': 'ลองวางแผนกิจกรรมโดยคิดว่า:\n• ต้องทำอะไรบ้างเพื่อให้บรรลุวัตถุประสงค์?\n• แต่ละกิจกรรมใช้เวลานานแค่ไหน?',
+            'budget': 'ลองประมาณการค่าใช้จ่ายแต่ละหมวด:\n• ค่าวัสดุ\n• ค่าตอบแทนวิทยากร\n• ค่าอาหาร/เครื่องดื่ม\n• ค่าเดินทาง\n• อื่นๆ',
+            'default': 'มีอะไรให้ช่วยเพิ่มเติมไหมครับ? หรือพร้อมไปขั้นตอนต่อไปแล้ว?'
+        };
+        return responses[context] || responses['default'];
+    },
+    
+    async analyzeProject(projectData) {
+        const prompt = `วิเคราะห์โครงการนี้:
+ชื่อ: ${projectData.projectName}
+หลักการและเหตุผล: ${projectData.rationale}
+วัตถุประสงค์: ${projectData.objectives?.join(', ')}
+กลุ่มเป้าหมาย: ${projectData.targetGroup} จำนวน ${projectData.targetCount} คน
+งบประมาณรวม: ${projectData.budgetItems?.reduce((sum, item) => sum + (parseFloat(item.amount) || 0), 0)} บาท
+
+กรุณาวิเคราะห์:
+1. จุดแข็งของโครงการ (3 ข้อ)
+2. จุดที่ควรปรับปรุง (3 ข้อ)
+3. ข้อเสนอแนะ (3 ข้อ)
+
+ตอบเป็น JSON format: {"strengths": [...], "weaknesses": [...], "suggestions": [...]}`;
+
+        return await this.chat([{ role: 'user', content: prompt }], 'analysis');
+    }
+};
+
+// ==================== FIREBASE DATABASE SERVICE ====================
+const DatabaseService = {
+    // Projects
+    async saveProject(userId, projectData) {
+        if (!db) return this.localSave('project', projectData);
+        
+        const projectRef = doc(db, 'users', userId, 'projects', projectData.id || 'current');
+        await setDoc(projectRef, {
+            ...projectData,
+            updatedAt: serverTimestamp()
+        }, { merge: true });
+        return projectRef.id;
+    },
+    
+    async loadProject(userId, projectId = 'current') {
+        if (!db) return this.localLoad('project');
+        
+        const projectRef = doc(db, 'users', userId, 'projects', projectId);
+        const snapshot = await getDoc(projectRef);
+        return snapshot.exists() ? snapshot.data() : null;
+    },
+    
+    async listProjects(userId) {
+        if (!db) return [];
+        
+        const projectsRef = collection(db, 'users', userId, 'projects');
+        const q = query(projectsRef, orderBy('updatedAt', 'desc'));
+        const snapshot = await getDocs(q);
+        return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    },
+    
+    async deleteProject(userId, projectId) {
+        if (!db) return;
+        await deleteDoc(doc(db, 'users', userId, 'projects', projectId));
+    },
+    
+    // Strategies (Admin)
+    async saveStrategies(strategies) {
+        if (!db) return this.localSave('strategies', strategies);
+        
+        const strategiesRef = doc(db, 'settings', 'strategies');
+        await setDoc(strategiesRef, { items: strategies, updatedAt: serverTimestamp() });
+    },
+    
+    async loadStrategies() {
+        if (!db) return this.localLoad('strategies') || this.getDefaultStrategies();
+        
+        const strategiesRef = doc(db, 'settings', 'strategies');
+        const snapshot = await getDoc(strategiesRef);
+        return snapshot.exists() ? snapshot.data().items : this.getDefaultStrategies();
+    },
+    
+    // KPIs (Admin)
+    async saveKPIs(kpis) {
+        if (!db) return this.localSave('kpis', kpis);
+        
+        const kpisRef = doc(db, 'settings', 'kpis');
+        await setDoc(kpisRef, { items: kpis, updatedAt: serverTimestamp() });
+    },
+    
+    async loadKPIs() {
+        if (!db) return this.localLoad('kpis') || [];
+        
+        const kpisRef = doc(db, 'settings', 'kpis');
+        const snapshot = await getDoc(kpisRef);
+        return snapshot.exists() ? snapshot.data().items : [];
+    },
+    
+    // Local Storage Fallback
+    localSave(key, data) {
+        localStorage.setItem(`project_assistant_${key}`, JSON.stringify(data));
+        return true;
+    },
+    
+    localLoad(key) {
+        const data = localStorage.getItem(`project_assistant_${key}`);
+        return data ? JSON.parse(data) : null;
+    },
+    
+    getDefaultStrategies() {
+        return [
+            { id: 1, name: 'ยุทธศาสตร์ที่ 1: การผลิตบัณฑิต', description: 'ผลิตบัณฑิตที่มีคุณภาพ มีทักษะที่จำเป็น', keywords: ['บัณฑิต', 'นักศึกษา', 'ทักษะ', 'soft skills', 'hard skills', 'การเรียนรู้', 'หลักสูตร'] },
+            { id: 2, name: 'ยุทธศาสตร์ที่ 2: การวิจัยและนวัตกรรม', description: 'สร้างงานวิจัยและนวัตกรรมที่มีคุณค่า', keywords: ['วิจัย', 'นวัตกรรม', 'innovation', 'R&D', 'สิ่งประดิษฐ์', 'สิทธิบัตร'] },
+            { id: 3, name: 'ยุทธศาสตร์ที่ 3: การบริหารการเงิน', description: 'บริหารจัดการทรัพยากรอย่างมีประสิทธิภาพ', keywords: ['งบประมาณ', 'รายได้', 'คุ้มค่า', 'ประหยัด', 'การเงิน', 'ทรัพยากร'] },
+            { id: 4, name: 'ยุทธศาสตร์ที่ 4: การบริหารองค์กร', description: 'พัฒนาระบบบริหารจัดการที่ดี', keywords: ['องค์กร', 'บริหาร', 'ธรรมาภิบาล', 'ระบบ', 'บุคลากร', 'พัฒนา'] },
+            { id: 5, name: 'ยุทธศาสตร์ที่ 5: Digital Transformation', description: 'ใช้เทคโนโลยีดิจิทัลขับเคลื่อนองค์กร', keywords: ['ดิจิทัล', 'เทคโนโลยี', 'AI', 'ออนไลน์', 'ระบบสารสนเทศ', 'automation'] }
+        ];
+    }
+};
+
+// ==================== ICONS ====================
+const Icons = {
+    Home: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" /></svg>,
+    Settings: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /></svg>,
+    Document: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>,
+    Send: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" /></svg>,
+    Plus: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" /></svg>,
+    Trash: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>,
+    Check: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>,
+    ChevronRight: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" /></svg>,
+    ChevronLeft: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>,
+    Save: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4" /></svg>,
+    Robot: () => <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" /></svg>,
+    Warning: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>,
+    Download: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>,
+    Sparkles: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z" /></svg>,
+    Loader: () => <svg className="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
+};
+
+// ==================== CONFIGURATION SCREEN ====================
+function ConfigurationScreen({ onComplete }) {
+    const [firebaseConfig, setFirebaseConfig] = useState('');
+    const [geminiKey, setGeminiKey] = useState('');
+    const [useLocalOnly, setUseLocalOnly] = useState(false);
+    const [error, setError] = useState('');
+    
+    const handleSubmit = () => {
+        if (useLocalOnly) {
+            localStorage.setItem('config_mode', 'local');
+            onComplete();
+            return;
+        }
+        
+        try {
+            // Validate Firebase config
+            if (firebaseConfig) {
+                const parsed = JSON.parse(firebaseConfig);
+                if (!parsed.apiKey || !parsed.projectId) {
+                    setError('Firebase config ไม่ถูกต้อง');
+                    return;
+                }
+                localStorage.setItem('firebase_config', firebaseConfig);
+            }
+            
+            if (geminiKey) {
+                localStorage.setItem('gemini_key', geminiKey);
+            }
+            
+            localStorage.setItem('config_mode', 'configured');
+            window.location.reload();
+        } catch (e) {
+            setError('รูปแบบ JSON ไม่ถูกต้อง');
+        }
+    };
+    
+    return (
+        <div className="min-h-screen flex items-center justify-center p-4">
+            <div className="glass rounded-2xl p-8 max-w-2xl w-full border border-white/10">
+                <div className="text-center mb-8">
+                    <div className="w-16 h-16 bg-gradient-to-br from-sky-500 to-cyan-600 rounded-2xl flex items-center justify-center mx-auto mb-4">
+                        <Icons.Settings />
+                    </div>
+                    <h1 className="text-2xl font-bold text-white mb-2">ตั้งค่าระบบ</h1>
+                    <p className="text-slate-400">กรุณาตั้งค่า Firebase และ Gemini API</p>
+                </div>
+                
+                {error && (
+                    <div className="bg-red-500/20 border border-red-500/50 rounded-lg p-3 mb-6 text-red-300 text-sm">
+                        {error}
+                    </div>
+                )}
+                
+                <div className="space-y-6">
+                    <div>
+                        <label className="block text-white font-medium mb-2">
+                            🔥 Firebase Config (JSON)
+                        </label>
+                        <textarea
+                            className="w-full bg-slate-800/50 border border-slate-600 rounded-lg p-3 text-white placeholder-slate-500 h-32 font-mono text-sm"
+                            placeholder='{"apiKey": "...", "authDomain": "...", "projectId": "...", ...}'
+                            value={firebaseConfig}
+                            onChange={(e) => setFirebaseConfig(e.target.value)}
+                            disabled={useLocalOnly}
+                        />
+                        <p className="text-slate-500 text-xs mt-1">
+                            ได้จาก Firebase Console → Project Settings → Your apps → Config
+                        </p>
+                    </div>
+                    
+                    <div>
+                        <label className="block text-white font-medium mb-2">
+                            🤖 Gemini API Key
+                        </label>
+                        <input
+                            type="password"
+                            className="w-full bg-slate-800/50 border border-slate-600 rounded-lg p-3 text-white placeholder-slate-500"
+                            placeholder="AIza..."
+                            value={geminiKey}
+                            onChange={(e) => setGeminiKey(e.target.value)}
+                            disabled={useLocalOnly}
+                        />
+                        <p className="text-slate-500 text-xs mt-1">
+                            ได้จาก <a href="https://makersuite.google.com/app/apikey" target="_blank" className="text-sky-400 hover:underline">Google AI Studio</a>
+                        </p>
+                    </div>
+                    
+                    <div className="border-t border-slate-700 pt-6">
+                        <label className="flex items-center gap-3 cursor-pointer">
+                            <input
+                                type="checkbox"
+                                checked={useLocalOnly}
+                                onChange={(e) => setUseLocalOnly(e.target.checked)}
+                                className="w-5 h-5 rounded"
+                            />
+                            <span className="text-white">ใช้งานแบบ Offline (เก็บข้อมูลใน Browser เท่านั้น)</span>
+                        </label>
+                        <p className="text-slate-500 text-xs mt-2 ml-8">
+                            AI จะใช้คำตอบสำเร็จรูป ข้อมูลจะหายเมื่อล้าง Browser
+                        </p>
+                    </div>
+                    
+                    <button
+                        onClick={handleSubmit}
+                        className="w-full bg-gradient-to-r from-sky-500 to-cyan-600 text-white py-3 rounded-lg font-medium hover:opacity-90 transition"
+                    >
+                        บันทึกและเริ่มใช้งาน
+                    </button>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+// ==================== MAIN APP ====================
+function App() {
+    const [view, setView] = useState('landing');
+    const [userId, setUserId] = useState(null);
+    const [isConfigured, setIsConfigured] = useState(false);
+    const [loading, setLoading] = useState(true);
+    
+    useEffect(() => {
+        // Check configuration
+        const configMode = localStorage.getItem('config_mode');
+        if (configMode === 'local' || CONFIG.isConfigured() || configMode === 'configured') {
+            setIsConfigured(true);
+        }
+        
+        // Auth
+        if (auth) {
+            onAuthStateChanged(auth, (user) => {
+                if (user) {
+                    setUserId(user.uid);
+                } else {
+                    signInAnonymously(auth).catch(console.error);
+                }
+                setLoading(false);
+            });
+        } else {
+            setUserId('local_user');
+            setLoading(false);
+        }
+    }, []);
+    
+    if (loading) {
+        return (
+            <div className="min-h-screen flex items-center justify-center">
+                <div className="text-center">
+                    <Icons.Loader />
+                    <p className="text-slate-400 mt-4">กำลังโหลด...</p>
+                </div>
+            </div>
+        );
+    }
+    
+    if (!isConfigured) {
+        return <ConfigurationScreen onComplete={() => setIsConfigured(true)} />;
+    }
+    
+    return (
+        <div className="min-h-screen">
+            {view === 'landing' && <LandingPage onNavigate={setView} />}
+            {view === 'admin' && <AdminPanel onBack={() => setView('landing')} userId={userId} />}
+            {view === 'project' && <ProjectAssistant onBack={() => setView('landing')} userId={userId} />}
+        </div>
+    );
+}
+
+// ==================== LANDING PAGE ====================
+function LandingPage({ onNavigate }) {
+    return (
+        <div className="min-h-screen flex items-center justify-center p-4">
+            <div className="text-center max-w-2xl">
+                <div className="w-20 h-20 bg-gradient-to-br from-sky-500 to-cyan-600 rounded-3xl flex items-center justify-center mx-auto mb-6 shadow-lg shadow-sky-500/30">
+                    <Icons.Robot />
+                </div>
+                <h1 className="text-4xl font-bold text-white mb-4">
+                    AI Project Proposal Assistant
+                </h1>
+                <p className="text-slate-400 mb-8">
+                    ระบบช่วยเขียนโครงการอัจฉริยะ พร้อม AI ผู้ช่วยตั้งคำถามและวิเคราะห์
+                </p>
+                
+                <div className="grid md:grid-cols-2 gap-4">
+                    <button
+                        onClick={() => onNavigate('project')}
+                        className="glass border border-white/10 rounded-xl p-6 text-left hover:border-sky-500/50 transition group"
+                    >
+                        <div className="w-12 h-12 bg-sky-500/20 rounded-lg flex items-center justify-center mb-4 group-hover:bg-sky-500/30">
+                            <Icons.Document />
+                        </div>
+                        <h3 className="text-white font-semibold mb-2">เขียนโครงการ</h3>
+                        <p className="text-slate-400 text-sm">เริ่มเขียนโครงการใหม่พร้อม AI ช่วยเหลือ</p>
+                    </button>
+                    
+                    <button
+                        onClick={() => onNavigate('admin')}
+                        className="glass border border-white/10 rounded-xl p-6 text-left hover:border-cyan-500/50 transition group"
+                    >
+                        <div className="w-12 h-12 bg-cyan-500/20 rounded-lg flex items-center justify-center mb-4 group-hover:bg-cyan-500/30">
+                            <Icons.Settings />
+                        </div>
+                        <h3 className="text-white font-semibold mb-2">จัดการระบบ</h3>
+                        <p className="text-slate-400 text-sm">ตั้งค่ายุทธศาสตร์และตัวชี้วัด</p>
+                    </button>
+                </div>
+                
+                <p className="text-slate-600 text-xs mt-8">
+                    {CONFIG.isConfigured() ? '✅ เชื่อมต่อ Firebase + Gemini แล้ว' : '📁 โหมด Offline (เก็บข้อมูลใน Browser)'}
+                </p>
+            </div>
+        </div>
+    );
+}
+
+// ==================== ADMIN PANEL ====================
+function AdminPanel({ onBack, userId }) {
+    const [strategies, setStrategies] = useState([]);
+    const [kpis, setKpis] = useState([]);
+    const [activeTab, setActiveTab] = useState('strategies');
+    const [saving, setSaving] = useState(false);
+    const [newStrategy, setNewStrategy] = useState({ name: '', description: '', keywords: '' });
+    
+    useEffect(() => {
+        loadData();
+    }, []);
+    
+    const loadData = async () => {
+        const loadedStrategies = await DatabaseService.loadStrategies();
+        const loadedKpis = await DatabaseService.loadKPIs();
+        setStrategies(loadedStrategies);
+        setKpis(loadedKpis);
+    };
+    
+    const saveStrategies = async () => {
+        setSaving(true);
+        await DatabaseService.saveStrategies(strategies);
+        setSaving(false);
+    };
+    
+    const addStrategy = () => {
+        if (!newStrategy.name) return;
+        const strategy = {
+            id: Date.now(),
+            name: newStrategy.name,
+            description: newStrategy.description,
+            keywords: newStrategy.keywords.split(',').map(k => k.trim()).filter(k => k)
+        };
+        setStrategies([...strategies, strategy]);
+        setNewStrategy({ name: '', description: '', keywords: '' });
+    };
+    
+    const deleteStrategy = (id) => {
+        setStrategies(strategies.filter(s => s.id !== id));
+    };
+    
+    return (
+        <div className="min-h-screen p-4 md:p-8">
+            <div className="max-w-4xl mx-auto">
+                <button onClick={onBack} className="flex items-center gap-2 text-slate-400 hover:text-white mb-6">
+                    <Icons.ChevronLeft /> กลับหน้าแรก
+                </button>
+                
+                <div className="glass rounded-2xl border border-white/10 overflow-hidden">
+                    <div className="p-6 border-b border-white/10">
+                        <h1 className="text-2xl font-bold text-white">Admin Panel</h1>
+                        <p className="text-slate-400">จัดการยุทธศาสตร์และตัวชี้วัด</p>
+                    </div>
+                    
+                    <div className="flex border-b border-white/10">
+                        <button
+                            onClick={() => setActiveTab('strategies')}
+                            className={`px-6 py-3 font-medium ${activeTab === 'strategies' ? 'text-sky-400 border-b-2 border-sky-400' : 'text-slate-400'}`}
+                        >
+                            ยุทธศาสตร์
+                        </button>
+                        <button
+                            onClick={() => setActiveTab('kpis')}
+                            className={`px-6 py-3 font-medium ${activeTab === 'kpis' ? 'text-sky-400 border-b-2 border-sky-400' : 'text-slate-400'}`}
+                        >
+                            ตัวชี้วัด (KPIs)
+                        </button>
+                    </div>
+                    
+                    <div className="p-6">
+                        {activeTab === 'strategies' && (
+                            <div className="space-y-4">
+                                {strategies.map((strategy, index) => (
+                                    <div key={strategy.id} className="bg-slate-800/50 rounded-lg p-4 border border-slate-700">
+                                        <div className="flex justify-between items-start mb-2">
+                                            <h3 className="text-white font-medium">{strategy.name}</h3>
+                                            <button onClick={() => deleteStrategy(strategy.id)} className="text-red-400 hover:text-red-300">
+                                                <Icons.Trash />
+                                            </button>
+                                        </div>
+                                        <p className="text-slate-400 text-sm mb-2">{strategy.description}</p>
+                                        <div className="flex flex-wrap gap-1">
+                                            {strategy.keywords.map((kw, i) => (
+                                                <span key={i} className="px-2 py-0.5 bg-sky-500/20 text-sky-300 text-xs rounded">
+                                                    {kw}
+                                                </span>
+                                            ))}
+                                        </div>
+                                    </div>
+                                ))}
+                                
+                                <div className="border-t border-slate-700 pt-4 mt-4">
+                                    <h4 className="text-white font-medium mb-3">เพิ่มยุทธศาสตร์ใหม่</h4>
+                                    <div className="space-y-3">
+                                        <input
+                                            type="text"
+                                            placeholder="ชื่อยุทธศาสตร์"
+                                            value={newStrategy.name}
+                                            onChange={(e) => setNewStrategy({...newStrategy, name: e.target.value})}
+                                            className="w-full bg-slate-800/50 border border-slate-600 rounded-lg p-2 text-white"
+                                        />
+                                        <input
+                                            type="text"
+                                            placeholder="คำอธิบาย"
+                                            value={newStrategy.description}
+                                            onChange={(e) => setNewStrategy({...newStrategy, description: e.target.value})}
+                                            className="w-full bg-slate-800/50 border border-slate-600 rounded-lg p-2 text-white"
+                                        />
+                                        <input
+                                            type="text"
+                                            placeholder="Keywords (คั่นด้วย ,)"
+                                            value={newStrategy.keywords}
+                                            onChange={(e) => setNewStrategy({...newStrategy, keywords: e.target.value})}
+                                            className="w-full bg-slate-800/50 border border-slate-600 rounded-lg p-2 text-white"
+                                        />
+                                        <button onClick={addStrategy} className="bg-sky-500 text-white px-4 py-2 rounded-lg hover:bg-sky-600">
+                                            <Icons.Plus /> เพิ่ม
+                                        </button>
+                                    </div>
+                                </div>
+                                
+                                <button
+                                    onClick={saveStrategies}
+                                    disabled={saving}
+                                    className="w-full bg-gradient-to-r from-sky-500 to-cyan-600 text-white py-3 rounded-lg font-medium mt-4 flex items-center justify-center gap-2"
+                                >
+                                    {saving ? <Icons.Loader /> : <Icons.Save />}
+                                    บันทึกยุทธศาสตร์
+                                </button>
+                            </div>
+                        )}
+                        
+                        {activeTab === 'kpis' && (
+                            <div className="text-center text-slate-400 py-8">
+                                <p>ส่วนจัดการ KPIs จะเพิ่มในเวอร์ชันถัดไป</p>
+                            </div>
+                        )}
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+// ==================== PROJECT ASSISTANT ====================
+function ProjectAssistant({ onBack, userId }) {
+    const [step, setStep] = useState(0);
+    const [projectData, setProjectData] = useState({
+        projectName: '',
+        projectType: 'strategic',
+        unit: '',
+        kpiOwner: '',
+        location: '',
+        rationale: '',
+        objectives: [''],
+        targetGroup: '',
+        targetCount: '',
+        activities: [{ name: '', startDate: '', endDate: '' }],
+        budgetItems: [{ description: '', amount: '' }],
+        outcomes: ['']
+    });
+    const [messages, setMessages] = useState([]);
+    const [inputMessage, setInputMessage] = useState('');
+    const [strategies, setStrategies] = useState([]);
+    const [isTyping, setIsTyping] = useState(false);
+    const [showAnalysis, setShowAnalysis] = useState(false);
+    const [analysis, setAnalysis] = useState(null);
+    const chatEndRef = useRef(null);
+    
+    const steps = [
+        { id: 'intro', title: 'เริ่มต้น', icon: '🚀' },
+        { id: 'basic', title: 'ข้อมูลพื้นฐาน', icon: '📋' },
+        { id: 'rationale', title: 'หลักการและเหตุผล', icon: '💡' },
+        { id: 'objectives', title: 'วัตถุประสงค์', icon: '🎯' },
+        { id: 'target', title: 'กลุ่มเป้าหมาย', icon: '👥' },
+        { id: 'strategy', title: 'ความสอดคล้อง', icon: '🔗' },
+        { id: 'activities', title: 'กิจกรรม', icon: '📅' },
+        { id: 'budget', title: 'งบประมาณ', icon: '💰' },
+        { id: 'outcomes', title: 'ผลที่คาดหวัง', icon: '✨' },
+        { id: 'review', title: 'สรุป', icon: '📊' }
+    ];
+    
+    useEffect(() => {
+        loadStrategies();
+        sendAIMessage('intro');
+    }, []);
+    
+    useEffect(() => {
+        chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }, [messages]);
+    
+    const loadStrategies = async () => {
+        const loaded = await DatabaseService.loadStrategies();
+        setStrategies(loaded);
+    };
+    
+    const sendAIMessage = async (context) => {
+        setIsTyping(true);
+        const response = await GeminiAPI.chat(messages, context);
+        setMessages(prev => [...prev, { role: 'assistant', content: response }]);
+        setIsTyping(false);
+    };
+    
+    const handleUserMessage = async () => {
+        if (!inputMessage.trim()) return;
+        
+        const userMsg = { role: 'user', content: inputMessage };
+        setMessages(prev => [...prev, userMsg]);
+        setInputMessage('');
+        
+        setIsTyping(true);
+        const response = await GeminiAPI.chat([...messages, userMsg], steps[step]?.id || 'default');
+        setMessages(prev => [...prev, { role: 'assistant', content: response }]);
+        setIsTyping(false);
+    };
+    
+    const updateProject = (field, value) => {
+        setProjectData(prev => ({ ...prev, [field]: value }));
+    };
+    
+    const calculateAlignment = () => {
+        const projectText = `${projectData.projectName} ${projectData.rationale} ${projectData.objectives.join(' ')} ${projectData.activities.map(a => a.name).join(' ')}`.toLowerCase();
+        
+        return strategies.map(strategy => {
+            const matched = strategy.keywords.filter(kw => projectText.includes(kw.toLowerCase()));
+            const score = Math.min(100, matched.length * 25);
+            return { ...strategy, score, matchedKeywords: matched };
+        });
+    };
+    
+    const getTotalBudget = () => {
+        return projectData.budgetItems.reduce((sum, item) => sum + (parseFloat(item.amount) || 0), 0);
+    };
+    
+    const saveProject = async () => {
+        await DatabaseService.saveProject(userId, {
+            ...projectData,
+            id: projectData.id || `project_${Date.now()}`,
+            createdAt: new Date().toISOString()
+        });
+        alert('บันทึกโครงการเรียบร้อย!');
+    };
+    
+    const runAnalysis = async () => {
+        setShowAnalysis(true);
+        const result = await GeminiAPI.analyzeProject(projectData);
+        try {
+            // Try to parse as JSON
+            const jsonMatch = result.match(/\{[\s\S]*\}/);
+            if (jsonMatch) {
+                setAnalysis(JSON.parse(jsonMatch[0]));
+            } else {
+                setAnalysis({
+                    strengths: ['มีการระบุข้อมูลครบถ้วน'],
+                    weaknesses: ['ยังไม่สามารถวิเคราะห์ได้'],
+                    suggestions: ['ลองเพิ่มรายละเอียดเพิ่มเติม']
+                });
+            }
+        } catch {
+            setAnalysis({
+                strengths: ['โครงการมีโครงสร้างที่ดี'],
+                weaknesses: ['อาจต้องเพิ่มรายละเอียด'],
+                suggestions: ['ตรวจสอบความสอดคล้องกับยุทธศาสตร์']
+            });
+        }
+    };
+    
+    const renderStepContent = () => {
+        switch (step) {
+            case 0: // Intro
+                return (
+                    <div className="space-y-4">
+                        <div>
+                            <label className="block text-white font-medium mb-2">ชื่อโครงการ *</label>
+                            <input
+                                type="text"
+                                value={projectData.projectName}
+                                onChange={(e) => updateProject('projectName', e.target.value)}
+                                className="w-full bg-slate-800/50 border border-slate-600 rounded-lg p-3 text-white"
+                                placeholder="เช่น โครงการพัฒนาทักษะนักศึกษา"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-white font-medium mb-2">ประเภทโครงการ</label>
+                            <select
+                                value={projectData.projectType}
+                                onChange={(e) => updateProject('projectType', e.target.value)}
+                                className="w-full bg-slate-800/50 border border-slate-600 rounded-lg p-3 text-white"
+                            >
+                                <option value="strategic">โครงการเชิงยุทธศาสตร์</option>
+                                <option value="special">โครงการพิเศษ</option>
+                                <option value="regular">โครงการประจำ</option>
+                            </select>
+                        </div>
+                    </div>
+                );
+            
+            case 1: // Basic Info
+                return (
+                    <div className="space-y-4">
+                        <div>
+                            <label className="block text-white font-medium mb-2">หน่วยงานรับผิดชอบ</label>
+                            <input
+                                type="text"
+                                value={projectData.unit}
+                                onChange={(e) => updateProject('unit', e.target.value)}
+                                className="w-full bg-slate-800/50 border border-slate-600 rounded-lg p-3 text-white"
+                                placeholder="เช่น งานพัฒนาคุณภาพนักศึกษา"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-white font-medium mb-2">ผู้รับผิดชอบตัวชี้วัด</label>
+                            <input
+                                type="text"
+                                value={projectData.kpiOwner}
+                                onChange={(e) => updateProject('kpiOwner', e.target.value)}
+                                className="w-full bg-slate-800/50 border border-slate-600 rounded-lg p-3 text-white"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-white font-medium mb-2">สถานที่จัดโครงการ</label>
+                            <input
+                                type="text"
+                                value={projectData.location}
+                                onChange={(e) => updateProject('location', e.target.value)}
+                                className="w-full bg-slate-800/50 border border-slate-600 rounded-lg p-3 text-white"
+                            />
+                        </div>
+                    </div>
+                );
+            
+            case 2: // Rationale
+                return (
+                    <div className="space-y-4">
+                        <div>
+                            <label className="block text-white font-medium mb-2">หลักการและเหตุผล</label>
+                            <textarea
+                                value={projectData.rationale}
+                                onChange={(e) => updateProject('rationale', e.target.value)}
+                                className="w-full bg-slate-800/50 border border-slate-600 rounded-lg p-3 text-white h-48"
+                                placeholder="อธิบายความเป็นมา สถานการณ์ปัจจุบัน ปัญหา และความจำเป็นในการจัดโครงการ..."
+                            />
+                            <p className="text-slate-500 text-sm mt-1">
+                                {projectData.rationale.length} ตัวอักษร (แนะนำ: 200+ ตัวอักษร)
+                            </p>
+                        </div>
+                    </div>
+                );
+            
+            case 3: // Objectives
+                return (
+                    <div className="space-y-4">
+                        <label className="block text-white font-medium mb-2">วัตถุประสงค์</label>
+                        {projectData.objectives.map((obj, index) => (
+                            <div key={index} className="flex gap-2">
+                                <input
+                                    type="text"
+                                    value={obj}
+                                    onChange={(e) => {
+                                        const newObjs = [...projectData.objectives];
+                                        newObjs[index] = e.target.value;
+                                        updateProject('objectives', newObjs);
+                                    }}
+                                    className="flex-1 bg-slate-800/50 border border-slate-600 rounded-lg p-3 text-white"
+                                    placeholder={`วัตถุประสงค์ข้อที่ ${index + 1}`}
+                                />
+                                {projectData.objectives.length > 1 && (
+                                    <button
+                                        onClick={() => updateProject('objectives', projectData.objectives.filter((_, i) => i !== index))}
+                                        className="text-red-400 hover:text-red-300 px-3"
+                                    >
+                                        <Icons.Trash />
+                                    </button>
+                                )}
+                            </div>
+                        ))}
+                        <button
+                            onClick={() => updateProject('objectives', [...projectData.objectives, ''])}
+                            className="text-sky-400 hover:text-sky-300 flex items-center gap-2"
+                        >
+                            <Icons.Plus /> เพิ่มวัตถุประสงค์
+                        </button>
+                    </div>
+                );
+            
+            case 4: // Target Group
+                return (
+                    <div className="space-y-4">
+                        <div>
+                            <label className="block text-white font-medium mb-2">กลุ่มเป้าหมาย</label>
+                            <input
+                                type="text"
+                                value={projectData.targetGroup}
+                                onChange={(e) => updateProject('targetGroup', e.target.value)}
+                                className="w-full bg-slate-800/50 border border-slate-600 rounded-lg p-3 text-white"
+                                placeholder="เช่น นักศึกษาชั้นปีที่ 1-4 คณะวิศวกรรมศาสตร์"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-white font-medium mb-2">จำนวน (คน)</label>
+                            <input
+                                type="number"
+                                value={projectData.targetCount}
+                                onChange={(e) => updateProject('targetCount', e.target.value)}
+                                className="w-full bg-slate-800/50 border border-slate-600 rounded-lg p-3 text-white"
+                                placeholder="100"
+                            />
+                        </div>
+                    </div>
+                );
+            
+            case 5: // Strategy Alignment
+                const alignments = calculateAlignment();
+                return (
+                    <div className="space-y-4">
+                        <p className="text-slate-400 mb-4">ระบบตรวจสอบความสอดคล้องกับยุทธศาสตร์คณะโดยอัตโนมัติ</p>
+                        {alignments.map((strategy) => (
+                            <div key={strategy.id} className="bg-slate-800/50 rounded-lg p-4 border border-slate-700">
+                                <div className="flex justify-between items-center mb-2">
+                                    <span className="text-white font-medium">{strategy.name}</span>
+                                    <span className={`px-3 py-1 rounded-full text-sm ${
+                                        strategy.score >= 50 ? 'bg-green-500/20 text-green-300' :
+                                        strategy.score > 0 ? 'bg-amber-500/20 text-amber-300' :
+                                        'bg-slate-700 text-slate-400'
+                                    }`}>
+                                        {strategy.score}%
+                                    </span>
+                                </div>
+                                {strategy.matchedKeywords.length > 0 && (
+                                    <div className="flex flex-wrap gap-1 mt-2">
+                                        {strategy.matchedKeywords.map((kw, i) => (
+                                            <span key={i} className="px-2 py-0.5 bg-sky-500/20 text-sky-300 text-xs rounded">
+                                                {kw}
+                                            </span>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                );
+            
+            case 6: // Activities
+                return (
+                    <div className="space-y-4">
+                        <label className="block text-white font-medium mb-2">กิจกรรม</label>
+                        {projectData.activities.map((activity, index) => (
+                            <div key={index} className="bg-slate-800/50 rounded-lg p-4 border border-slate-700 space-y-3">
+                                <input
+                                    type="text"
+                                    value={activity.name}
+                                    onChange={(e) => {
+                                        const newActivities = [...projectData.activities];
+                                        newActivities[index].name = e.target.value;
+                                        updateProject('activities', newActivities);
+                                    }}
+                                    className="w-full bg-slate-900/50 border border-slate-600 rounded-lg p-2 text-white"
+                                    placeholder="ชื่อกิจกรรม"
+                                />
+                                <div className="grid grid-cols-2 gap-3">
+                                    <input
+                                        type="date"
+                                        value={activity.startDate}
+                                        onChange={(e) => {
+                                            const newActivities = [...projectData.activities];
+                                            newActivities[index].startDate = e.target.value;
+                                            updateProject('activities', newActivities);
+                                        }}
+                                        className="bg-slate-900/50 border border-slate-600 rounded-lg p-2 text-white"
+                                    />
+                                    <input
+                                        type="date"
+                                        value={activity.endDate}
+                                        onChange={(e) => {
+                                            const newActivities = [...projectData.activities];
+                                            newActivities[index].endDate = e.target.value;
+                                            updateProject('activities', newActivities);
+                                        }}
+                                        className="bg-slate-900/50 border border-slate-600 rounded-lg p-2 text-white"
+                                    />
+                                </div>
+                                {projectData.activities.length > 1 && (
+                                    <button
+                                        onClick={() => updateProject('activities', projectData.activities.filter((_, i) => i !== index))}
+                                        className="text-red-400 hover:text-red-300 text-sm"
+                                    >
+                                        ลบกิจกรรม
+                                    </button>
+                                )}
+                            </div>
+                        ))}
+                        <button
+                            onClick={() => updateProject('activities', [...projectData.activities, { name: '', startDate: '', endDate: '' }])}
+                            className="text-sky-400 hover:text-sky-300 flex items-center gap-2"
+                        >
+                            <Icons.Plus /> เพิ่มกิจกรรม
+                        </button>
+                    </div>
+                );
+            
+            case 7: // Budget
+                return (
+                    <div className="space-y-4">
+                        <label className="block text-white font-medium mb-2">รายการงบประมาณ</label>
+                        {projectData.budgetItems.map((item, index) => (
+                            <div key={index} className="flex gap-3">
+                                <input
+                                    type="text"
+                                    value={item.description}
+                                    onChange={(e) => {
+                                        const newItems = [...projectData.budgetItems];
+                                        newItems[index].description = e.target.value;
+                                        updateProject('budgetItems', newItems);
+                                    }}
+                                    className="flex-1 bg-slate-800/50 border border-slate-600 rounded-lg p-3 text-white"
+                                    placeholder="รายการ"
+                                />
+                                <input
+                                    type="number"
+                                    value={item.amount}
+                                    onChange={(e) => {
+                                        const newItems = [...projectData.budgetItems];
+                                        newItems[index].amount = e.target.value;
+                                        updateProject('budgetItems', newItems);
+                                    }}
+                                    className="w-32 bg-slate-800/50 border border-slate-600 rounded-lg p-3 text-white"
+                                    placeholder="จำนวนเงิน"
+                                />
+                                {projectData.budgetItems.length > 1 && (
+                                    <button
+                                        onClick={() => updateProject('budgetItems', projectData.budgetItems.filter((_, i) => i !== index))}
+                                        className="text-red-400 hover:text-red-300 px-2"
+                                    >
+                                        <Icons.Trash />
+                                    </button>
+                                )}
+                            </div>
+                        ))}
+                        <button
+                            onClick={() => updateProject('budgetItems', [...projectData.budgetItems, { description: '', amount: '' }])}
+                            className="text-sky-400 hover:text-sky-300 flex items-center gap-2"
+                        >
+                            <Icons.Plus /> เพิ่มรายการ
+                        </button>
+                        <div className="bg-slate-800/50 rounded-lg p-4 border border-slate-700 mt-4">
+                            <div className="flex justify-between items-center">
+                                <span className="text-white font-medium">รวมงบประมาณ</span>
+                                <span className="text-2xl font-bold text-sky-400">
+                                    {getTotalBudget().toLocaleString()} บาท
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+                );
+            
+            case 8: // Outcomes
+                return (
+                    <div className="space-y-4">
+                        <label className="block text-white font-medium mb-2">ผลที่คาดว่าจะได้รับ</label>
+                        {projectData.outcomes.map((outcome, index) => (
+                            <div key={index} className="flex gap-2">
+                                <input
+                                    type="text"
+                                    value={outcome}
+                                    onChange={(e) => {
+                                        const newOutcomes = [...projectData.outcomes];
+                                        newOutcomes[index] = e.target.value;
+                                        updateProject('outcomes', newOutcomes);
+                                    }}
+                                    className="flex-1 bg-slate-800/50 border border-slate-600 rounded-lg p-3 text-white"
+                                    placeholder={`ผลที่คาดหวังข้อที่ ${index + 1}`}
+                                />
+                                {projectData.outcomes.length > 1 && (
+                                    <button
+                                        onClick={() => updateProject('outcomes', projectData.outcomes.filter((_, i) => i !== index))}
+                                        className="text-red-400 hover:text-red-300 px-3"
+                                    >
+                                        <Icons.Trash />
+                                    </button>
+                                )}
+                            </div>
+                        ))}
+                        <button
+                            onClick={() => updateProject('outcomes', [...projectData.outcomes, ''])}
+                            className="text-sky-400 hover:text-sky-300 flex items-center gap-2"
+                        >
+                            <Icons.Plus /> เพิ่มผลที่คาดหวัง
+                        </button>
+                    </div>
+                );
+            
+            case 9: // Review
+                const finalAlignments = calculateAlignment();
+                return (
+                    <div className="space-y-6">
+                        <div className="bg-slate-800/50 rounded-lg p-4 border border-slate-700">
+                            <h3 className="text-white font-bold text-xl mb-2">{projectData.projectName || 'ยังไม่ระบุชื่อ'}</h3>
+                            <p className="text-slate-400">{projectData.unit}</p>
+                        </div>
+                        
+                        <div className="grid grid-cols-2 gap-4">
+                            <div className="bg-slate-800/50 rounded-lg p-4 border border-slate-700">
+                                <p className="text-slate-400 text-sm">กลุ่มเป้าหมาย</p>
+                                <p className="text-white font-medium">{projectData.targetGroup || '-'}</p>
+                                <p className="text-sky-400">{projectData.targetCount || 0} คน</p>
+                            </div>
+                            <div className="bg-slate-800/50 rounded-lg p-4 border border-slate-700">
+                                <p className="text-slate-400 text-sm">งบประมาณรวม</p>
+                                <p className="text-2xl font-bold text-sky-400">{getTotalBudget().toLocaleString()}</p>
+                                <p className="text-slate-400 text-sm">บาท</p>
+                            </div>
+                        </div>
+                        
+                        <div className="bg-slate-800/50 rounded-lg p-4 border border-slate-700">
+                            <p className="text-slate-400 text-sm mb-2">ความสอดคล้องกับยุทธศาสตร์</p>
+                            <div className="flex flex-wrap gap-2">
+                                {finalAlignments.filter(a => a.score > 0).map(a => (
+                                    <span key={a.id} className="px-3 py-1 bg-green-500/20 text-green-300 rounded-full text-sm">
+                                        {a.name.replace('ยุทธศาสตร์ที่ ', '')} ({a.score}%)
+                                    </span>
+                                ))}
+                            </div>
+                        </div>
+                        
+                        <div className="flex gap-3">
+                            <button
+                                onClick={runAnalysis}
+                                className="flex-1 bg-gradient-to-r from-purple-500 to-pink-600 text-white py-3 rounded-lg font-medium flex items-center justify-center gap-2"
+                            >
+                                <Icons.Sparkles /> วิเคราะห์โครงการด้วย AI
+                            </button>
+                            <button
+                                onClick={saveProject}
+                                className="flex-1 bg-gradient-to-r from-sky-500 to-cyan-600 text-white py-3 rounded-lg font-medium flex items-center justify-center gap-2"
+                            >
+                                <Icons.Save /> บันทึกโครงการ
+                            </button>
+                        </div>
+                        
+                        {showAnalysis && (
+                            <div className="bg-slate-800/50 rounded-lg p-4 border border-slate-700 space-y-4 fade-in">
+                                <h4 className="text-white font-medium flex items-center gap-2">
+                                    <Icons.Sparkles /> ผลการวิเคราะห์จาก AI
+                                </h4>
+                                
+                                {analysis ? (
+                                    <>
+                                        <div>
+                                            <p className="text-green-400 font-medium mb-2">💪 จุดแข็ง</p>
+                                            <ul className="text-slate-300 text-sm space-y-1">
+                                                {analysis.strengths?.map((s, i) => <li key={i}>• {s}</li>)}
+                                            </ul>
+                                        </div>
+                                        <div>
+                                            <p className="text-amber-400 font-medium mb-2">⚠️ จุดที่ควรปรับปรุง</p>
+                                            <ul className="text-slate-300 text-sm space-y-1">
+                                                {analysis.weaknesses?.map((w, i) => <li key={i}>• {w}</li>)}
+                                            </ul>
+                                        </div>
+                                        <div>
+                                            <p className="text-sky-400 font-medium mb-2">💡 ข้อเสนอแนะ</p>
+                                            <ul className="text-slate-300 text-sm space-y-1">
+                                                {analysis.suggestions?.map((s, i) => <li key={i}>• {s}</li>)}
+                                            </ul>
+                                        </div>
+                                    </>
+                                ) : (
+                                    <div className="flex items-center gap-2 text-slate-400">
+                                        <Icons.Loader /> กำลังวิเคราะห์...
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                );
+            
+            default:
+                return null;
+        }
+    };
+    
+    return (
+        <div className="min-h-screen flex">
+            {/* Main Content */}
+            <div className="flex-1 flex flex-col max-w-4xl mx-auto p-4 md:p-8">
+                <button onClick={onBack} className="flex items-center gap-2 text-slate-400 hover:text-white mb-4">
+                    <Icons.ChevronLeft /> กลับหน้าแรก
+                </button>
+                
+                {/* Progress */}
+                <div className="flex items-center gap-1 mb-6 overflow-x-auto pb-2">
+                    {steps.map((s, index) => (
+                        <button
+                            key={s.id}
+                            onClick={() => setStep(index)}
+                            className={`flex items-center gap-1 px-3 py-1.5 rounded-full text-sm whitespace-nowrap ${
+                                index === step ? 'bg-sky-500 text-white' :
+                                index < step ? 'bg-sky-500/20 text-sky-300' :
+                                'bg-slate-800 text-slate-400'
+                            }`}
+                        >
+                            <span>{s.icon}</span>
+                            <span className="hidden md:inline">{s.title}</span>
+                        </button>
+                    ))}
+                </div>
+                
+                {/* Form */}
+                <div className="glass rounded-2xl border border-white/10 p-6 mb-6 flex-1">
+                    <h2 className="text-xl font-bold text-white mb-6 flex items-center gap-2">
+                        {steps[step].icon} {steps[step].title}
+                    </h2>
+                    {renderStepContent()}
+                </div>
+                
+                {/* Navigation */}
+                <div className="flex justify-between">
+                    <button
+                        onClick={() => setStep(Math.max(0, step - 1))}
+                        disabled={step === 0}
+                        className="flex items-center gap-2 px-6 py-3 bg-slate-800 text-white rounded-lg disabled:opacity-50"
+                    >
+                        <Icons.ChevronLeft /> ก่อนหน้า
+                    </button>
+                    <button
+                        onClick={() => {
+                            if (step < steps.length - 1) {
+                                setStep(step + 1);
+                                sendAIMessage(steps[step + 1].id);
+                            }
+                        }}
+                        disabled={step === steps.length - 1}
+                        className="flex items-center gap-2 px-6 py-3 bg-gradient-to-r from-sky-500 to-cyan-600 text-white rounded-lg disabled:opacity-50"
+                    >
+                        ถัดไป <Icons.ChevronRight />
+                    </button>
+                </div>
+            </div>
+            
+            {/* AI Chat Sidebar */}
+            <div className="hidden xl:flex w-96 border-l border-white/10 flex-col">
+                <div className="p-4 border-b border-white/10">
+                    <h3 className="text-white font-medium flex items-center gap-2">
+                        <Icons.Robot /> AI ผู้ช่วย
+                    </h3>
+                </div>
+                
+                <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                    {messages.map((msg, index) => (
+                        <div key={index} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                            <div className={`max-w-[80%] rounded-lg p-3 ${
+                                msg.role === 'user' ? 'bg-sky-500 text-white' : 'bg-slate-800 text-slate-200'
+                            }`}>
+                                <p className="text-sm whitespace-pre-wrap">{msg.content}</p>
+                            </div>
+                        </div>
+                    ))}
+                    {isTyping && (
+                        <div className="flex justify-start">
+                            <div className="bg-slate-800 rounded-lg p-3">
+                                <div className="typing-indicator flex gap-1">
+                                    <span className="w-2 h-2 bg-slate-400 rounded-full"></span>
+                                    <span className="w-2 h-2 bg-slate-400 rounded-full"></span>
+                                    <span className="w-2 h-2 bg-slate-400 rounded-full"></span>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                    <div ref={chatEndRef} />
+                </div>
+                
+                <div className="p-4 border-t border-white/10">
+                    <div className="flex gap-2">
+                        <input
+                            type="text"
+                            value={inputMessage}
+                            onChange={(e) => setInputMessage(e.target.value)}
+                            onKeyPress={(e) => e.key === 'Enter' && handleUserMessage()}
+                            className="flex-1 bg-slate-800/50 border border-slate-600 rounded-lg px-4 py-2 text-white text-sm"
+                            placeholder="ถาม AI..."
+                        />
+                        <button
+                            onClick={handleUserMessage}
+                            className="bg-sky-500 text-white p-2 rounded-lg hover:bg-sky-600"
+                        >
+                            <Icons.Send />
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+// ==================== RENDER ====================
+createRoot(document.getElementById('root')).render(<App />);
+    </script>
+</body>
+</html>
